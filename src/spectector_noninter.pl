@@ -21,7 +21,7 @@
 :- use_module(library(lists)).
 :- use_module(library(write)).
 :- use_module(library(streams)).
-
+:- use_module(library(format)).
 :- use_module(muasm_semantics).
 :- use_module(muasm_program).
 :- use_module(muasm_print).
@@ -67,7 +67,13 @@ noninter_check(Low, C0) :-
 	  log('[path found]'),
 	  pretty_print([triple(C0,Trace,C)]),
 	  log('[checking speculative non-interference]'),
-	  C0 = xc(_,C0n,_),
+	  (C0 = xc(_,C0n,_);
+              C0 = xc_v5(_, c(M_, A_, ST_), _, _), C0n = c(M_,A_);
+                  C0 = f(sls, xc(_, C0n, _));
+                      C0 = f(2, xc_v2(_, c(M_, A_, _), _)), C0n = c(M_, A_);
+                          C0 = f(X,xc_c(_, C0n, _, _), _); % For the combinations
+                                      C0 = f(4, xc41(_, c(M_,A_), _)), C0n = c(M_,A_)
+          ),
 	  noninter_cex(Low, C0n, Trace, MaxTime, Safe),
 	  collect_stats(Safe, Trace),
 	  (
@@ -178,6 +184,7 @@ collect_path_limit_stats.
 % :- compilation_fact(short_circuit_cex).
 :- if(defined(short_circuit_cex)).
 noninter_cex(Low, C0, Trace, MaxTime, no(Mode)) :-
+        
 	retractall_fact(noninter_status(_,_)),
 	( perform_data, Mode = data ; perform_control, Mode = control ),
 	% \+ \+ noninter_cex_(Mode, Low, C0, Trace, MaxTime), !.
@@ -264,7 +271,7 @@ noninter_cex_(Mode, Low, C0a, TraceA0, MaxTime) :-
 			   LowGoal),
 	    differdisj(TraceA, TraceB, OrCond),
 	    \+ OrCond = [], % (just fail)
-	    DiffGoal = [~or_cond(OrCond) = 1]
+      	DiffGoal = [~or_cond(OrCond) = 1]
 	; Mode = control ->
 	    % Control-based leak
 	    % (nondet)
@@ -291,26 +298,160 @@ noninter_cex_(Mode, Low, C0a, TraceA0, MaxTime) :-
 	          ~append(~pathgoal(~sym_filter(TraceA)),
 		    ~append(InGoalB,
 		      ~append(~pathgoal(~sym_filter(TraceB)),
-		        ~append(LowGoal,DiffGoal))))),
-	add_formula_length(~length(Goal)),
+                ~append(LowGoal,DiffGoal))))),
+
+    add_formula_length(~length(Goal)),
 	set_solver_opt(timeout, SolverTO),
 	get_model(Goal, Status),
 	assertz_fact(noninter_status(Mode, Status)),
 	Status = sat, % (fail otherwise)
 	%
-	show_cex(C0a, TraceA, C0b, TraceB, X, Y).
+	show_cex(C0a, TraceA, C0b, TraceB, X, Y, OrCond).
 
-show_cex(C0a, _TraceA, C0b, _TraceB, X, Y) :-
-	log('[path is unsafe, showing counter-example initial configurations A and B]'),
+:- use_module(library(terms_vars)).
+:- use_module(concolic(symbolic), [unassign/2, sym_to_map/2]).
+
+show_cex(C0a, _TraceA, C0b, _TraceB, X, Y, OrCond) :-
+    log('[path is unsafe, showing counter-example initial configurations A and B]'),
 	pretty_print([
 	  msg('Case A:'),
-	  (C0a,[X]), % TODO: where?
-	  % (C0a,~append(TraceA, [X])),
+	  %(C0a,[X]), % TODO: where?
+	  (C0a,~append(_TraceA, [X])),
 	  msg('Case B:'),
-	  (C0b,[Y]) % TODO: where?
-	  % (C0b,~append(TraceB, [Y]))
-        ]).
+	  %(C0b,[Y]), % TODO: where?, 
+	  (C0b,~append(_TraceB, [Y]))
+        ]),
+        (C0a = c(M,A,_) -> C1a = c(M,A); C1a= C0a), % If it has stack delete it
+        (C0b = c(Mb,Ab,_) -> C1b = c(Mb,Ab); C1b= C0b),
+        ~extended_information(C1a, C1b, _TraceA, _TraceB, OrCond). % For debugging not super stable
 
+extended_information(C0a, C0b ,_TraceA, _TraceB, OrCond) :- !,
+    C0a = c(_M, _A),
+    C0b = c(_Mb, _Ab),
+    % Map the Memory and the Assignments so we can access the
+    % Afterwards filtered for memory /assignments which contain symbolic values
+    ~sym_to_map(_M, Ma),
+    ~sym_to_map(_Mb, Mb),
+    %write(Ma), nl,
+    ~sym_to_map(_A, Aa),
+    ~sym_to_map(_Ab, Ab),
+    ~filter_as(Aa, FAa),
+    ~filter_as(Ab, FAb),
+    ~filter_mem(Ma, FMa),
+    ~filter_mem(Mb, FMb),
+    nl, nl, nl,
+
+    % All variables in all of these statements
+    varset([C0a, _TraceA,C0b, _TraceB, FMa, FMb, FAa, FAb], Vars), % compute the whole variable set
+    % unassign returns the values for each symbolic variable in the Map var
+    unassign(Vars, Map),
+    % Number all the variables (looks deterministic) and should be similar to the one in pretty print
+    numbervars([Vars, Map], 0,_), nl,
+    write('Assignments:'), nl,nl,
+    write(Map), nl, nl,
+    %write(_TraceA), nl,
+    % we use noarr to filter sym(update(A3,sp,Y2,B3)) to sym(sp, Y2) dropping the config at start and at end
+    % because we don't need them
+    ~noarr_trace(_TraceA, FilterA),
+    ~noarr_trace(_TraceB, FilterB),
+    % I only want the speculative trace here
+    % Or use differdisj to get stores and loads that differ from the trace 
+    write('Trace Load and store different symbolic values on the speculative part of the trace'), nl,
+    write('Note that they can evaluate to the same value but the symbolic variable that was used was different'), nl,
+    % Filter trace to only contain store and loads
+    ~filterSL(FilterA, FilterB2),
+    ~filterSL(FilterB, FilterA2),
+    % compute differences in symolic values used for same load e.g load(S3) =
+    ~differences(FilterA2, FilterB2, Res),
+    write(Res), nl,
+    ~diff_trace(Res, Map),
+    write('Looking at the differing Disjunction Spectector used in SMT formula'), nl, nl,
+    ~print_diff_OrCond(OrCond, Map, Diff), nl,
+    write('The Disjunction that was made unequal with Assignments'), nl, nl,
+    write(Diff),
+    nl, nl, 
+    write('These Memory locations are different: '), nl,
+    write('Printed as [MemLoc] = (SymVar = Val) \\/ (SymVar = Val)'), nl,
+    % Mem location Sym var = Value)
+    ~diff_memory(FMa, FMb, Map), !,
+    nl, nl.
+        
+
+print_diff_OrCond([], Map) := [] :- !.
+print_diff_OrCond([X \= Y|XS], Map) := Z  :-
+    ~resolve_sym_trace(X, Map, V),
+    ~resolve_sym_trace(Y, Map, V1),
+    format('~q \\= ~q  => ~q \\= ~q ~n', [X, Y, V,V1]), !,
+    ~print_diff_OrCond(XS, Map, ZS),
+    (V \= V1 -> Z = [V \= V1| ZS]; Z = ZS).
+    
+diff_trace([], Map) :- !.
+
+%store(X) = S3 +4 --- need to get symbolic vars from these expressions
+diff_trace([ (store(X), store(Y)) | XS], Map) :-
+    ~resolve_sym_trace(X, Map, V),
+    ~resolve_sym_trace(Y, Map, V1),
+    format('store(~q)    store(~q) ~n', [V,V1]), !, 
+    ~diff_trace(XS, Map).
+
+diff_trace([ (load(X), load(Y)) | XS], Map) :-
+    ~resolve_sym_trace(X, Map, V),
+    ~resolve_sym_trace(Y, Map, V1),
+    format('load(~q)    load(~q) ~n', [V,V1]), !,
+    ~diff_trace(XS, Map).
+
+% Handles expression as well e.g (S3 + 4) for resolving. Just replaces sym var
+resolve_sym_trace(X, []) := fail, !.
+resolve_sym_trace(S, [S = V | YS]) := V :- !.
+resolve_sym_trace(S/\ E, [S = V | YS]) := V /\ E :- !.
+resolve_sym_trace(S + E, [S = V | YS]) := V + E :- !.
+resolve_sym_trace(S - E, [S = V | YS]) := V - E:- !.
+resolve_sym_trace(S<<E, [S = V | YS]) := V << E:- !.
+resolve_sym_trace(X, [K = V | YS]) := ~resolve_sym_trace(X, YS) :- !.
+                  
+% Assumes list are in same order (Actually can have different amounts of values
+diff_memory([], [], Map) :- !.
+diff_memory(XS, [], Map) :- !.
+diff_memory([], YS, Map) :- !.
+diff_memory([X = S1| XS], [Y = S2 | YS], Map) :-
+    ~resolve_sym(X = S1, Map, V), % Values of the symbolic value 
+    ~resolve_sym(Y = S2, Map, V1),
+    X = Y,
+    (V \= V1 -> format('~d = (~q = ~d) \\/ (~q = ~d) ~n', [X, S1, V, S2, V1]); true),
+    ~diff_memory(XS, YS, Map).
+
+% lookup sym name in Map X=S 15785 = G4 for example
+resolve_sym(X=S, []) := fail, !. % should not happen
+resolve_sym(X=S, [S = V | YS]) := V :- !.
+resolve_sym(X=S, [K = V | YS]) := ~resolve_sym(X=S, YS) :- !.
+
+% Filter for store and loads in the trace
+filterSL([]) := [] :- !.
+filterSL([store(X) |XS]) := [store(X) | ~filterSL(XS)] :- !.
+filterSL([load(X) |XS]) := [load(X) | ~filterSL(XS)] :- !.
+filterSL([X |XS]) := ~filterSL(XS) :- !.
+
+filter_mem([]) := [] :- !.
+filter_mem([K = V | XS]) := ~filter_mem(XS) :- number(V), number(K), !.
+filter_mem([X | XS]) := [X | ~filter_mem(XS)] :- !.
+% bp = 23 register and value
+filter_as([]) := [] :- !.
+filter_as([R = V | XS]) := ~filter_as(XS) :- number(V), !.
+filter_as([X | XS]) := [X | ~filter_as(XS)] :- !.
+
+
+differences([], []) := [] :- !.
+differences([store(X)| XS], [store(Y)| YS] ) := Z :-
+    differences(XS, YS, ZS),
+    (X \= Y -> Z = [(store(X),store(Y)) | ZS]; Z =ZS),
+    !.
+     
+differences([load(X) | XS], [load(Y)|YS] ) := Z :-
+    differences(XS, YS, ZS),
+    (X \= Y -> Z = [(load(X),load(Y)) | ZS]; Z = ZS),
+    !.
+
+    
 % Obtain a copy of the trace, unifying:
 %  - variables corresponding to low memory and registers
 %    (all registers in initial configuration are implicitly low)
@@ -321,7 +462,7 @@ rename_symspec(Low,
 	       CSymA, InGoalA, TraceA, ExtraA,
 	       CSymB, InGoalB, TraceB, ExtraB,
 	       LowGoal) :-
-	filter_nonspec(TraceA, NTraceA),
+    filter_nonspec(TraceA, NTraceA),
 	copy_term((CSymA,InGoalA,TraceA,NTraceA,ExtraA),(CSymB,InGoalB,TraceB,NTraceB,ExtraB)),
 	%
 	CSymA = c(_,A), CSymB = c(_,A), % TODO: all registers are low (we could also pass them explicitly)
@@ -331,7 +472,7 @@ rename_symspec(Low,
 % generate a goal to unify low values in both configurations Ca and Cb
 unif_low_goal([], _, _) --> [].
 unif_low_goal([X|Xs], Ca, Cb) -->
-	unif_low_goal1(X, Ca, Cb),
+    unif_low_goal1(X, Ca, Cb),
 	unif_low_goal(Xs, Ca, Cb).
 
 unif_low_goal1(X, Ca, Cb) -->

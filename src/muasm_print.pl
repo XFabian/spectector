@@ -33,9 +33,9 @@ pretty_print(CTs) :-
 	\+ \+ pretty_print_(CTs).
 
 pretty_print_(CTs0) :-
-	CTs1 = ~remap(CTs0),
-	CTs = ~noarr(CTs1),
-	varset(CTs, Vars),
+    CTs1 = ~remap(CTs0),
+    CTs = ~noarr(CTs1),
+    varset(CTs, Vars),
 	unassign(Vars, Map),
 	numbervars(Vars, 0, _),
 	write('Assignments:'), nl,
@@ -47,11 +47,23 @@ remap([]) := [].
 remap([X|Xs]) := [~remap1(X)| ~remap(Xs)].
 
 remap1((C,T)) := (~remap_conf(C),T) :- !.
-remap1(triple(C0,T,C)) := triple(~remap_conf(C0),T,~remap_conf(C)) :- !.
+remap1(triple(C0,T,C)) := triple(~remap_conf(C0),T,~remap_conf(C)) :-  !.
 remap1(X) := X.
+
+% Delegate back to the corresponding Config underneath
+remap_conf(f(X, C)) := C1 :- C1 = ~remap_conf(C), !.
+remap_conf(f(X, C, _)) := C1 :- C1 = ~remap_conf(C), !.
 
 remap_conf(xc(I,c(M,A),S)) := xc(I,c(~sym_to_map(M),~sym_to_map(A)),S) :- !.
 remap_conf(c(M,A)) := c(~sym_to_map(M),~sym_to_map(A)) :- !.
+
+remap_conf(xc_v5(I, c(M,A, ST), R, S)) := xc_v5(I, c(~sym_to_map(M),~sym_to_map(A), ST), R, S) :- !.
+
+remap_conf(xc_c(I,c(M,A),R, S)) := xc_c(I,c(~sym_to_map(M),~sym_to_map(A)),R, S) :- !. % New base combiantion
+remap_conf(xc_v2(I, c(M, A, _), S)) := xc(I, c(~sym_to_map(M),~sym_to_map(A)), S) :- !. % V2 keeps track of the endbr instructions that are ignored here
+
+
+remap_conf(xc41(I, c(M,A), S)) := xc41(I, c(~sym_to_map(M),~sym_to_map(A)), S) :-  !.
 
 % remove array variables from symbolic constraints % TODO: make it optional
 noarr([]) := [].
@@ -61,6 +73,7 @@ noarr1((C,T)) := (C,~noarr_trace(T)) :- !.
 noarr1(triple(C0,T,C)) := triple(C0,~noarr_trace(T),C) :- !.
 noarr1(X) := X.
 
+:-export(noarr_trace/2).
 noarr_trace([]) := [] :- !.
 noarr_trace([sym(Sym)|Xs]) := ~noarr_trace(Xs) :- noarr_sym(Sym), !. % (ignore)
 noarr_trace([sym(element(_,K,V))|Xs]) := [sym(element(K,V))| ~noarr_trace(Xs)] :- !.
@@ -91,12 +104,47 @@ print_conf(c(M,A)) :-
 	print_defs, !,
 	write('  m='), write_map(M), nl,
 	write('  a='), write_map(A), nl.
+
 print_conf(xc(I,c(M,A),S)) :-
 	print_defs, !,
 	write('  i='), writeq(I), nl,
 	write('  m='), write_map(M), nl,
 	write('  a='), write_map(A), nl,
 	write('  s='), writeq(S), nl.
+
+print_conf(xc41(I,c(M,A),S)) :-
+	print_defs, !,
+	write('  i='), writeq(I), nl,
+	write('  m='), write_map(M), nl,
+	write('  a='), write_map(A), nl,
+	write('  s='), writeq(S), nl.
+
+print_conf(xc_v4(I, c(M,A), R, M1, C, S)) :-
+        print_defs, !,
+	write('  i='), writeq(I), nl,
+	write('  m='), write_map(M), nl,
+	write('  a='), write_map(A), nl,
+        write('  R='), write(R), nl,
+        write('  M1='), write(M1), nl,
+        write('  C='), write(C), nl,
+	write('  s='), writeq(S), nl.
+
+print_conf(xc_v5(I, c(M,A, ST), R, S)) :-
+        print_defs, !,
+	write('  i='), writeq(I), nl,
+	write('  m='), write_map(M), nl,
+	write('  a='), write_map(A), nl,
+        write('  ST='), write_map(ST), nl,
+        write('  R='), write(R), nl,
+      	write('  s='), writeq(S), nl.
+
+print_conf(xc_c(I, c(M,A), R, S)) :-
+        print_defs, !,
+	write('  i='), writeq(I), nl,
+	write('  m='), write_map(M), nl,
+	write('  a='), write_map(A), nl,
+        write('  R='), write(R), nl,
+      	write('  s='), writeq(S), nl.
 print_conf(_).
 
 print_trace([]).

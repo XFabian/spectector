@@ -123,7 +123,8 @@ short_help :-
 	write_string(
 "Unrecognized arguments, use '-h' for help\n"
 ).
-
+opt('-v', '--version', [NAtm|As], As, [Opt]) :-
+   Opt = version(~atom_number(NAtm)). % specify spectre version
 opt('-h', '--help', As, As, [help]).
 opt('-n', '--nospec', As, As, [nospec]).
 opt('-s', '--spec', As, As, [spec]).
@@ -203,7 +204,7 @@ parse_args([], [], []).
 run(PrgFile, Opts) :-
 	path_split(PrgFile, Path, PrgNameExt),
 	path_splitext(PrgNameExt, _PrgBasename, Ext),
-	( ConfContents = ~file_to_terms(~get_conf_file(Opts,Path))
+	( ConfContents = ~file_to_terms(~get_conf_file(Opts,Path)) % Code is written to take a file named "config" all other config files do not work.
 	; ConfContents = []
 	),
 	Options = ~flatten([Opts, ConfContents]),
@@ -301,7 +302,8 @@ run(PrgFile, Opts) :-
 	; Memory=Memory0, Locs=Locs0
 	),
 	TimeParse is TParse - TParse0,
-	load_program(Prg,Locs), % (This instantiates labels too)
+	load_program(Prg,Locs, PIns), % (This instantiates labels too)
+    extract_endbr_loc(PIns, EndBrLoc), !, % Inserted a cut here so no backtrack
 	( print_defs ->
 	    write('program:'), nl,
 	    show_program
@@ -312,10 +314,11 @@ run(PrgFile, Opts) :-
 	  new_general_stat(name=string(~atom_codes(PrgFile)))
 	; true
 	),
-	analyze(Entries,Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, []), PrgFile, PrgNameExt, Opts, Ana).
+	analyze(Entries,Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, []), PrgFile, PrgNameExt, Opts, Ana, EndBrLoc).
 
-analyze([],_Prg,_Dic,_C0,_Bp,_Return,_Sp,_StatsOut,_C,_PrgFile,_PrgNameExt, _Opts, _Ana).
-analyze([Entry|Entries],Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, Assignments), PrgFile, PrgNameExt, Opts, Ana) :-
+analyze([],_Prg,_Dic,_C0,_Bp,_Return,_Sp,_StatsOut,_C,_PrgFile,_PrgNameExt, _Opts, _Ana, EndBrLoc).
+analyze([Entry|Entries],Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, Assignments), PrgFile, PrgNameExt, Opts, Ana, EndBrLoc) :-
+       
 	init_paths, % Initialize number of paths traced
 	init_analysis_stats,
 	( member(nospec, Opts) -> SpecOpt = nospec
@@ -325,7 +328,6 @@ analyze([Entry|Entries],Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, Assign
 	A1 = ~append(A0, [pc=Entry, sp=Sp, bp=Bp|Assignments]),
 	translate_labels(M1, Dic, M),
 	translate_labels(A1, Dic, A),
-	% write(labels(Dic)), nl,
 	%
 	write('---------------------------------------------------------------------------'), nl,
 	write('prg='), writeq(PrgNameExt), write(', '), % program
@@ -341,8 +343,16 @@ analyze([Entry|Entries],Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, Assign
 	    write('a='), write(A), nl % initial registers
 	; true
 	),
-	%
-	C0 = ~initc(SpecOpt, M, A),
+        % Init the correct versions of configs
+        (   member(version(1), Opts) -> C0 = ~new_xc(M,A);
+            member(version(4), Opts) -> C1 = ~new_xc(M, A), C1 = xc(0, Conf, []), C0 = f(4, xc41(0, Conf, []));
+            member(version(2), Opts) -> C0 = f(2, ~new_xc_v2(M, A, EndBrLoc)); % EndBRLoc should be data
+            member(version(6), Opts) -> C0 = f(sls, ~new_xc(M, A)); % SLS
+            member(version(5), Opts) -> C0 = ~new_xc_v5(M,A);
+            member(version(X), Opts) -> C1 = ~new_xc_c(M,A), C0 = f(X, C1, EndBrLoc)
+            ;
+                C0 = ~initc(SpecOpt, M, A)),
+        % 41 is the new v4 semantics
 	statistics(walltime, [T0, _]),
 	runtest2(Ana, C0),
 	statistics(walltime,[T, _]),
@@ -356,7 +366,7 @@ analyze([Entry|Entries],Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut, c(Memory, Assign
 	  assert_analysis_stat(AtomEntry, StatsOut)
 	; true
 	),
-	analyze(Entries,Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut,c(Memory, Assignments),PrgFile,PrgNameExt,SpecOpt,Ana).
+	analyze(Entries,Prg,Dic,c(M0,A0),Bp,Return,Sp,StatsOut,c(Memory, Assignments),PrgFile,PrgNameExt,SpecOpt,Ana, EndBrLoc).
 
 translate_labels([], _, []).
 translate_labels([K=V|KVs], Dic, [K=V2|KVs2]) :-
@@ -380,12 +390,13 @@ runtest2(reach, C0) :- !,
 runtest2(reach1, C0) :- !,
 	( (C,Trace) = ~mrun(C0) -> true ; fail ), % (only first path)
 	pretty_print([triple(C0,Trace,C)]).
+
 runtest2(noninter(Low), C0) :- !,
 	noninter_check(Low, C0).
 
 get_conf_file(Opts,Path) := ConfFile :-
 	( member(conf_file(ConfFile), Opts) ->
-	    true
+	  	true
 	; path_concat(Path, 'config', ConfFile),
 	  file_exists(ConfFile)
 	).

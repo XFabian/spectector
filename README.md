@@ -99,6 +99,24 @@ See the output of `spectector -h` for more detailed instructions.
 See Sections VI.C and VIII of the [Spectector's paper](https://spectector.github.io/papers/spectector.pdf) for a
 description of the supported instructions and limitations.
 
+
+# Different Spectre variants
+The different versions can be selected using the --version flag. The different versions are:
+
+- 1 : V1 (original implementation of Spectector)
+- 2 : Spectre V2
+- 4 : Spectre V4
+- 5 : Spectre V5
+- 6 : Spectre SLS
+
+and any combination of those versions that are allowed. Versions that are not allowed are combinations of 5 and 6, because they speculate on the same instructions. For example:
+
+- 14 : Spectre V1 + Spectre V5
+- 45 : V4 + V5
+- 15 : V1 + V5
+- 145: V1 + V4 + V5
+- 1245 : V1 + V2 + V4 + V5
+
 # Useful links
 
 1. [This](https://spectector.github.io/papers/spectector.pdf) is the research paper describing Spectector.
